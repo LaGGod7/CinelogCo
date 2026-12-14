@@ -44,10 +44,17 @@ def _m3_mute_and_spoiler_safe(conn: Connection) -> None:
     add_column(conn, "users", "spoiler_safe", "BOOLEAN NOT NULL DEFAULT TRUE")
 
 
+def _m4_database_rules(conn: Connection) -> None:
+    from .db_rules import install
+
+    install(conn)
+
+
 MIGRATIONS: List[Tuple[int, str, Callable[[Connection], None]]] = [
     (1, "users: bio, avatar, password_changed_at", _m1_profile_and_sessions),
     (2, "reviews: warn (possible-spoilers label)", _m2_review_warn),
     (3, "users: muted_until, spoiler_safe", _m3_mute_and_spoiler_safe),
+    (4, "triggers: append-only audit_log, 3 reports hide a review, 3 strikes mute (see db_rules.py)", _m4_database_rules),
 ]
 
 

@@ -121,6 +121,12 @@ def get_db(request: Request):
         yield s
 
 
+def get_rdb(request: Request):
+    """A read-only session even on a POST (sign-in only reads the user, then sets a cookie)."""
+    with request.app.state.db.session(readonly=True) as s:
+        yield s
+
+
 def get_wdb(request: Request):
     """A session that may write, even on a GET (the few GET handlers that save something as a side effect)."""
     with request.app.state.db.session() as s:

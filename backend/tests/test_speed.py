@@ -10,7 +10,7 @@ from tests.test_phase1 import NEW, _fake_tmdb
 
 
 def test_read_sessions_cannot_write(app):
-    with pytest.raises(Exception, match="readonly"):
+    with pytest.raises(Exception, match="read.?only"):
         with app.state.db.session(readonly=True) as s:
             s.execute(text("INSERT INTO outbox (to_email, subject, body, status, created_at) VALUES ('a','b','c','queued','2020-01-01')"))
     with app.state.db.session() as s:  # and the pooled connection is a normal one again afterwards
@@ -140,3 +140,35 @@ def test_site_not_served_unless_asked(app):
     from fastapi.testclient import TestClient
     with TestClient(app) as c:
         assert c.get("/health").json()["ok"] is True                      # tests/dev: plain API at the root
+
+
+def test_password_hashing_never_holds_the_write_lock(app, admin, monkeypatch):
+    """NFR-03 load test: sign-ups got 'database is locked' because bcrypt ran inside the write transaction.
+    While bcrypt runs, another connection must be able to take the write lock at once."""
+    import sqlite3
+
+    from app.routers import auth
+    if app.state.db.engine.dialect.name != "sqlite":
+        pytest.skip("SQLite write-lock check")
+    path = app.state.db.engine.url.database
+    seen = []
+
+    def probe():
+        con = sqlite3.connect(path, timeout=0.2, isolation_level=None)
+        try:
+            con.execute("BEGIN IMMEDIATE"); con.execute("ROLLBACK"); seen.append("free")
+        except sqlite3.OperationalError:
+            seen.append("locked")
+        finally:
+            con.close()
+
+    real_hash, real_verify = auth.hash_password, auth.verify_password
+    monkeypatch.setattr(auth, "hash_password", lambda *a, **k: (probe(), real_hash(*a, **k))[1])
+    monkeypatch.setattr(auth, "verify_password", lambda *a, **k: (probe(), real_verify(*a, **k))[1])
+    from tests.conftest import Api
+    c = Api(app)
+    c.register("lockcheck@x.io", "Lock")                                         # register: hash
+    assert c.post("/auth/change-password", {"current_password": "password123", "new_password": "password456"}).status_code == 200
+    c2 = Api(app)
+    assert c2.post("/auth/login", {"email": "lockcheck@x.io", "password": "password456"}).status_code == 200  # login: verify
+    assert seen and set(seen) == {"free"}, seen

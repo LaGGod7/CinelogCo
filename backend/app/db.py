@@ -49,7 +49,14 @@ def make_engine(url: str) -> Engine:
                 pass
 
         return eng
-    return create_engine(url, pool_size=10, max_overflow=20, pool_pre_ping=True)
+    eng = create_engine(url, pool_size=10, max_overflow=20, pool_pre_ping=True)
+
+    @event.listens_for(eng, "begin")
+    def _pg_begin(conn):  # noqa: ANN001
+        if conn.get_execution_options().get("readonly"):
+            conn.exec_driver_sql("SET TRANSACTION READ ONLY")  # same guarantee as SQLite's PRAGMA query_only
+
+    return eng
 
 
 class Database:
@@ -58,6 +65,7 @@ class Database:
         self.Session = sessionmaker(self.engine, expire_on_commit=False)
         # same engine and pool, but its transactions are deferred (read-only use); see make_engine
         self.ReadSession = sessionmaker(self.engine.execution_options(readonly=True), expire_on_commit=False)
+        self.rules_in_db = False  # set by create_all once the database triggers (db_rules.py) are installed
 
     def create_all(self) -> None:
         from . import models  # noqa: F401  (register tables)
@@ -66,6 +74,11 @@ class Database:
         from .migrations import migrate
 
         migrate(self.engine)
+        from .db_rules import install, installed
+
+        with self.engine.begin() as conn:
+            install(conn)  # idempotent: also covers a database whose migration 4 ran before its tables existed
+            self.rules_in_db = installed(conn)  # the API trusts the triggers for FR-10 / FR-20 when they are there
 
     @contextmanager
     def session(self, readonly: bool = False) -> Iterator[Session]:

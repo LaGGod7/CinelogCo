@@ -29,6 +29,12 @@ BLUR, ASK = 0.7, 0.3
 MAX_BLUR_FRAC = 0.3   # a blurred review never hides more than this share of its sentences (at least one)
 REL_TOP = 0.5         # ...and only sentences scoring at least this fraction of the review's best sentence
 RULE_WEIGHT = 0.2
+# Long reviews (S8 H3): 23.8% of long clean reviews are still blurred, because a long review gets a high REVIEW score just
+# for touching the plot more often. With the gate, a long review that the model alone would blur (no hard evidence) is only
+# blurred when at least one SENTENCE scores >= long_sentence_gate on its own; otherwise it goes to a moderator instead.
+# The cut-off is chosen on the validation films by `python -m ml.tune_long_gate` and stored in shield_thresholds.json;
+# with no value stored the gate is off and the shield behaves exactly as before.
+LONG_REVIEW = 18
 
 # Phrases reviewers use when they are about to give away what happens. Alone they mean little ("no twist here"), but a cue
 # next to a character name or a plot-specific word is a strong signal - this works without any trained model.
@@ -89,6 +95,7 @@ class ScanResult:
     model: str = "rules"
     warn: bool = False      # not blurred, not for moderators, but scored above the recall-targeted cut-off: readers see a 'possible spoilers' label
     hard: float = 0.0       # strongest hard evidence (writer tag, plot term, confirmed spoiler, semantic match); used by evaluation
+    top_sentence: float = 0.0  # best calibrated sentence score of the trained model; used by ml.tune_long_gate
 
 
 def _or(*ps: float) -> float:
@@ -107,6 +114,7 @@ class SpoilerShield:
         self.sem: Optional[SemanticMatcher] = None
         self.sem_cache: LRUCache = LRUCache(64)
         self.warn_thr: Dict[str, Optional[float]] = {"ml": None, "fused": None}
+        self.long_gate: Optional[float] = None
         self._space = RetrievalSpace()
         self._space_lock = threading.Lock()
         self.automata = AutomatonCache(128)
@@ -124,6 +132,7 @@ class SpoilerShield:
         self.sem = SemanticMatcher.load(d) if d else None
         self.sem_cache = LRUCache(64)
         self.warn_thr = self._read_warn_thresholds(d)
+        self.long_gate = self._read_long_gate(d)
         self.ctx_cache = LRUCache(256)
         return self.status()
 
@@ -142,10 +151,21 @@ class SpoilerShield:
             pass
         return out
 
+    @staticmethod
+    def _read_long_gate(d: Optional[str]) -> Optional[float]:
+        """'long_sentence_gate' (from ml.tune_long_gate): see LONG_REVIEW. None = gate off."""
+        try:
+            with open(os.path.join(d or "", "shield_thresholds.json"), encoding="utf-8") as fh:
+                v = json.load(fh).get("long_sentence_gate")
+            return float(v) if v is not None and 0 < float(v) < 1 else None
+        except (OSError, ValueError, TypeError, AttributeError):
+            return None
+
     def status(self) -> Dict[str, object]:
         rnn_test = (self.rnn.meta.get("test") or {}) if self.rnn else {}
         dep = (self.rnn.meta.get("deployed") or {}) if self.rnn else {}
         return {"ml": self.ml is not None, "dl": self.dl is not None, "rnn": self.rnn is not None, "semantic": self.sem is not None, "warn_thresholds": self.warn_thr,
+                "long_sentence_gate": self.long_gate,
                 "caches": {"automata": self.automata.cache.stats(), "plot_tfidf": self.ctx_cache.stats(), "plot_embeddings": self.sem_cache.stats()},
                 "ml_meta": (self.ml.meta if self.ml else {}), "space_fitted": self.space.fitted,
                 "rnn_meta": ({"weight": self.rnn.weight, "tuned": self.rnn.tuned, "active": self.rnn.tuned and self.rnn.weight > 0,
@@ -353,6 +373,14 @@ class SpoilerShield:
                     blurred[i] = True; room -= 1
                 if not any(blurred):
                     blurred[int(np.argmax(cand))] = True
+            if (self.long_gate is not None and n >= LONG_REVIEW and final >= BLUR and hard_review < BLUR and not force_blur
+                    and float(sent_ml.max()) < self.long_gate):
+                # long review blurred by the review score alone, but no single sentence is convincing: ask a moderator
+                blurred = [bool(hard[i] and rule[i] >= BLUR) for i in range(n)]
+                if not any(blurred):
+                    final = BLUR - 0.01
+                    top_i = int(np.argmax(sent_ml))
+                    reasons[top_i].append(f"long review: risky overall, but no sentence scores {self.long_gate:.2f} or more on its own")
             if n <= SHORT_REVIEW and any(reveal_hit) and final < ASK and not any(blurred) and not force_blur:
                 final = ASK + 0.1     # a moderator looks at it; nothing is hidden
                 for i in range(n):
@@ -382,7 +410,8 @@ class SpoilerShield:
                 for i, (s, e) in enumerate(spans)]
         warn = bool(((warn_thr is not None and p_warn is not None and p_warn >= warn_thr) or sem_warn) and not uncertain and not any(blurred) and not force_blur)
         hard_ev = max([rule[i] for i in range(n) if hard[i]] or [0.0])
-        return ScanResult(text, segs, round(float(final), 3), uncertain, p_ml, model_name, warn, round(float(hard_ev), 3))
+        return ScanResult(text, segs, round(float(final), 3), uncertain, p_ml, model_name, warn, round(float(hard_ev), 3),
+                          round(float(sent_ml.max()) if n else 0.0, 4))
 
     def _best_passages(self, sents: Sequence[str], ctx: FilmCtx, info: FilmInfo) -> List[str]:
         S = self.space.vec(sents)
