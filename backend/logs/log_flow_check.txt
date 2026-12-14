@@ -1,0 +1,3 @@
+phone 360x740    logged 'Inception' in 3 clicks, 0.8 s scripted, saved in diary: True -> PASS (<= 3 clicks)
+laptop 1366x768  logged 'Inception' in 3 clicks, 0.8 s scripted, saved in diary: True -> PASS (<= 3 clicks)
+NFR-08 click budget: PASS. The 30-second median needs the 10-person test.

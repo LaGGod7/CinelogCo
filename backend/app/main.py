@@ -7,6 +7,7 @@ from typing import Optional
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
+from sqlalchemy.exc import DataError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -66,6 +67,13 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         return JSONResponse({"detail": "; ".join(parts) or "invalid request",
                              "errors": [{"field": ".".join(str(x) for x in e.get("loc", ())), "msg": e.get("msg")} for e in errs]},
                             status_code=400)
+
+    @app.exception_handler(OverflowError)
+    @app.exception_handler(DataError)
+    async def _out_of_range(_request: Request, _exc: Exception):
+        """An id or number too large for the database (e.g. /films/99999999999999999999) is bad input, not a crash.
+        SQLite raises OverflowError, PostgreSQL a DataError (numeric value out of range). Found by security_checks.py."""
+        return JSONResponse({"detail": "a number in the request is out of range"}, status_code=400)
     st = app.state
     st.settings = settings
     st.db = Database(settings.database_url)
