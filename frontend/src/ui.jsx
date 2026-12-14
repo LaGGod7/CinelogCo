@@ -104,13 +104,12 @@ export function FilmSearch({ onPick, placeholder = 'Start typing a film title…
   const q = value ?? inner, setQ = onValue ?? setInner
   const [hits, setHits] = useState([])
   const [open, setOpen] = useState(false)
-  const [hi, setHi] = useState(0) // highlighted suggestion: arrow keys move it, Enter picks it (NFR-08: log a film in 3 clicks)
   const timer = useRef()
   useEffect(() => {
     clearTimeout(timer.current)
     if (q.trim().length < 1) { setHits([]); return }
     let stale = false // a slower, older answer (e.g. one that had to ask TMDB) must not overwrite the newer one
-    timer.current = setTimeout(() => get('/films/autocomplete', { q }).then((h) => { if (!stale) { setHits(h); setHi(0) } }).catch(() => { if (!stale) setHits([]) }), 140)
+    timer.current = setTimeout(() => get('/films/autocomplete', { q }).then((h) => { if (!stale) setHits(h) }).catch(() => { if (!stale) setHits([]) }), 140)
     return () => { stale = true; clearTimeout(timer.current) }
   }, [q])
   return (
@@ -118,20 +117,11 @@ export function FilmSearch({ onPick, placeholder = 'Start typing a film title…
       <div className={className}>
         <Icon name="search" size={20} />
         <input value={q} autoFocus={autoFocus} placeholder={placeholder} onChange={(e) => { setQ(e.target.value); setOpen(true) }}
-          onBlur={() => setTimeout(() => setOpen(false), 180)} onFocus={() => setOpen(true)}
-          role="combobox" aria-expanded={open && hits.length > 0} aria-autocomplete="list"
-          onKeyDown={(e) => {
-            if (!hits.length) return
-            if (e.key === 'ArrowDown') { e.preventDefault(); setOpen(true); setHi((i) => (i + 1) % hits.length) }
-            else if (e.key === 'ArrowUp') { e.preventDefault(); setHi((i) => (i - 1 + hits.length) % hits.length) }
-            else if (e.key === 'Enter') { e.preventDefault(); onPick(hits[Math.min(hi, hits.length - 1)]); setOpen(false) }
-            else if (e.key === 'Escape') setOpen(false)
-          }} />
+          onBlur={() => setTimeout(() => setOpen(false), 180)} onFocus={() => setOpen(true)} />
         {children}
       </div>
       {open && hits.length > 0 && (
-        <ul className="ac-list" role="listbox">{hits.map((h, i) => <li key={h.id} role="option" aria-selected={i === hi} className={i === hi ? 'on' : undefined}
-          onMouseEnter={() => setHi(i)} onMouseDown={() => { onPick(h); setOpen(false) }}>{h.title} <span>{h.year}</span></li>)}</ul>
+        <ul className="ac-list">{hits.map((h) => <li key={h.id} onMouseDown={() => { onPick(h); setOpen(false) }}>{h.title} <span>{h.year}</span></li>)}</ul>
       )}
     </div>
   )

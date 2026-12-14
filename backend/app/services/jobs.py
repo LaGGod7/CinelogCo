@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
-import threading
 from typing import Iterable, List
 
 from sqlalchemy import select
@@ -18,63 +17,8 @@ from .reviews import scan_review
 log = logging.getLogger("cinelog.jobs")
 
 
-_inflight_lock = threading.Lock()
-SWEEP_AFTER_SECONDS = 120   # a review still pending_scan this long after it was written, with no scan job queued, is stuck
-SWEEP_MAX_REQUEUES = 3      # per review and per process: a review whose scan keeps failing is left for a moderator
-
-
-def _inflight(app) -> set:
-    st = app.state
-    if not hasattr(st, "scans_inflight"):
-        st.scans_inflight, st.sweep_requeues = set(), {}
-    return st.scans_inflight
-
-
 def submit_scan(app, review_id: int) -> None:
-    with _inflight_lock:
-        _inflight(app).add(review_id)
-
-    def done(_res=None) -> None:
-        with _inflight_lock:
-            _inflight(app).discard(review_id)
-
-    def run():
-        try:
-            return _scan_then_ai(app, review_id)
-        except Exception:
-            job = holder[0]
-            if job.attempts >= job.max_retries:  # last try failed: the job is gone, let the sweep see the review
-                done()
-            raise
-
-    job = Job(f"scan:{review_id}", run, USER, max_retries=3, on_done=done)
-    holder = [job]
-    try:
-        app.state.pool.submit(job)
-    except Exception:
-        done()
-        raise
-
-
-def sweep_stuck_reviews(app, older_than: float = SWEEP_AFTER_SECONDS) -> List[int]:
-    """E3: re-queue reviews left in pending_scan with no scan job alive (a lost or permanently failed job).
-    Runs from the app's 30-second timer. Returns the ids it re-queued."""
-    cutoff = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None) - dt.timedelta(seconds=older_than)
-    with app.state.db.session(readonly=True) as s:
-        ids = [i for (i,) in s.execute(select(Review.id).where(Review.state == "pending_scan", Review.created_at <= cutoff))]
-    requeued = []
-    with _inflight_lock:
-        live, counts = set(_inflight(app)), app.state.sweep_requeues
-    for rid in ids:
-        if rid in live:
-            continue
-        if counts.get(rid, 0) >= SWEEP_MAX_REQUEUES:
-            continue
-        counts[rid] = counts.get(rid, 0) + 1
-        log.warning("review %s was stuck in pending_scan; re-queued (%d/%d)", rid, counts[rid], SWEEP_MAX_REQUEUES)
-        submit_scan(app, rid)
-        requeued.append(rid)
-    return requeued
+    app.state.pool.submit(Job(f"scan:{review_id}", lambda: _scan_then_ai(app, review_id), USER, max_retries=3))
 
 
 def _scan_then_ai(app, review_id: int) -> None:

@@ -195,24 +195,15 @@ def sanction_history(uid: int, db: Session = Depends(get_db), mod: User = Depend
 
 
 @router.post("/users/{uid}/strike", status_code=201)
-def strike(uid: int, body: SanctionIn, request: Request, db: Session = Depends(get_db),
-           mod: User = Depends(require_perm("user.sanction"))):
+def strike(uid: int, body: SanctionIn, db: Session = Depends(get_db), mod: User = Depends(require_perm("user.sanction"))):
     u = _sanction_target(db, mod, uid)
-    audit(db, mod.id, "user.strike", f"user:{uid}", body.reason.strip())
     db.add(UserStrike(user_id=uid, issued_by=mod.id, review_id=body.review_id, reason=body.reason.strip()))
     db.flush()
+    audit(db, mod.id, "user.strike", f"user:{uid}", body.reason.strip())
     n = _recent_strikes(db, uid)
     notify(db, uid, "moderation", f"Warning from a moderator: {body.reason.strip()}", "/me", mod.id)
     auto = False
-    if request.app.state.db.rules_in_db:
-        # FR-20 is enforced by the trigger trg_strikes_auto_mute (db_rules.py), which sets muted_until and writes the
-        # audit row. Read what the database decided; this request only tells the user.
-        db.refresh(u, ["muted_until"])
-        if n >= STRIKES_TO_MUTE:
-            notify(db, uid, "moderation", f"You are muted until {u.muted_until.strftime('%d %b %H:%M')} UTC after {n} warnings",
-                   "/me", mod.id)
-            auto = True
-    elif n >= STRIKES_TO_MUTE:
+    if n >= STRIKES_TO_MUTE:
         until = _mute(u, AUTO_MUTE_DAYS)
         audit(db, mod.id, "user.automute", f"user:{uid}", f"{n} strikes in {STRIKE_WINDOW_DAYS} days; muted until {until.isoformat()}")
         notify(db, uid, "moderation", f"You are muted until {until.strftime('%d %b %H:%M')} UTC after {n} warnings", "/me", mod.id)

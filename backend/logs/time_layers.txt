@@ -1,5 +1,0 @@
-H5 timing: 200 reviews of 2-12 sentences, median of 3 rounds; layers on the site: {'ml': True, 'rnn': True, 'semantic': True}, RNN weight 0.0
-  full scan (as the site runs it)          mean   15.6 ms   p50   15.5 ms   p95   24.4 ms
-  scan without the semantic layer          mean    4.3 ms   p50    4.3 ms   p95    5.1 ms
-  semantic layer alone (encode + match)    mean    9.4 ms   p50    8.9 ms   p95   17.0 ms
-  -> the semantic layer is 9.4 ms of 15.6 ms (60% of a scan); switching it off saves 11.3 ms

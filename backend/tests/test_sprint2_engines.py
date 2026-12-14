@@ -352,13 +352,3 @@ def test_tc_e1_11_sentence_split_after_two_letter_word_without_space():
     assert [txt[s:e] for s, e in split_sentences(txt)] == ["Loved it.", "Dr. Crowe is great!", "He was dead all along...", "Wow"]
     txt2 = "So good.Mr. Smith dies."            # three letters before the stop: worked before and must still work
     assert [txt2[s:e] for s, e in split_sentences(txt2)] == ["So good.", "Mr. Smith dies."]
-
-
-def test_tc_e4_10_out_of_range_ids_are_bad_input_not_a_crash(admin):
-    """Found by scripts/security_checks.py: an id over 64 bits made /films/{id} return 500."""
-    for path in ("/films/99999999999999999999", "/users/99999999999999999999", "/clubs/99999999999999999999",
-                 "/reviews/99999999999999999999", "/polls/99999999999999999999"):
-        r = admin.get(path)
-        assert r.status_code == 400, (path, r.status_code)
-        assert "out of range" in r.json()["detail"]
-    assert admin.get("/films/-1").status_code == 404

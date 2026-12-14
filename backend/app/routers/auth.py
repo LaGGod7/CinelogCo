@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from ..audit import audit
 from ..models import AVATARS, Outbox, PasswordReset, User, UserRole, now
-from ..rbac import get_db, get_rdb, get_wdb, permissions_of, user_required
+from ..rbac import get_db, get_wdb, permissions_of, user_required
 from ..security import (CSRF_COOKIE, SESSION_COOKIE, hash_password, hash_reset_token, make_token, new_csrf,
                         new_reset_token, verify_password)
 from ..services import jobs
@@ -54,14 +54,12 @@ def start_session(resp: Response, user: User, request: Request) -> str:
 
 @router.post("/register", status_code=201)
 def register(body: Register, request: Request, response: Response, db: Session = Depends(get_db)):
-    # bcrypt first, BEFORE the first query: a POST session takes the database write lock at its first statement, and
-    # hashing (~0.25 s of CPU) inside it made every other write on the site wait. Found by the 100-user load test (NFR-03).
-    pw_hash = hash_password(body.password, request.app.state.settings.bcrypt_rounds)
     email = body.email.lower()
     if db.scalar(select(User).where(User.email == email)):
         raise HTTPException(409, "email already registered")
     first = db.scalar(select(User.id).limit(1)) is None
-    u = User(email=email, display_name=body.display_name.strip(), password_hash=pw_hash)
+    u = User(email=email, display_name=body.display_name.strip(),
+             password_hash=hash_password(body.password, request.app.state.settings.bcrypt_rounds))
     u.roles = [UserRole(role="viewer")] + ([UserRole(role="admin")] if first else [])  # first account owns the install
     db.add(u); db.flush()
     audit(db, u.id, "user.register", f"user:{u.id}", "first user -> admin" if first else "")
@@ -70,8 +68,7 @@ def register(body: Register, request: Request, response: Response, db: Session =
 
 
 @router.post("/login")
-def login(body: Login, request: Request, response: Response, db: Session = Depends(get_rdb)):
-    # read-only session: signing in writes nothing, so it never takes the write lock while bcrypt checks the password
+def login(body: Login, request: Request, response: Response, db: Session = Depends(get_db)):
     u = db.scalar(select(User).where(User.email == body.email.lower()))
     if u is None or not verify_password(body.password, u.password_hash):
         raise HTTPException(401, "invalid email or password")  # generic: never reveal which part was wrong
@@ -156,12 +153,11 @@ def forgot(body: Forgot, request: Request, db: Session = Depends(get_db)):
 
 @router.post("/reset")
 def reset_password(body: Reset, request: Request, db: Session = Depends(get_db)):
-    pw_hash = hash_password(body.password, request.app.state.settings.bcrypt_rounds)  # before the write lock (see register)
     row = db.scalar(select(PasswordReset).where(PasswordReset.token_hash == hash_reset_token(body.token)))
     if row is None or row.used_at is not None or row.expires_at < now():
         raise HTTPException(400, "this reset link is invalid or has expired; ask for a new one")
     u = db.get(User, row.user_id)
-    u.password_hash = pw_hash
+    u.password_hash = hash_password(body.password, request.app.state.settings.bcrypt_rounds)
     u.password_changed_at = now()
     for other in db.scalars(select(PasswordReset).where(PasswordReset.user_id == u.id, PasswordReset.used_at.is_(None))):
         other.used_at = now()  # one successful reset retires every outstanding link
@@ -178,13 +174,10 @@ class ChangePassword(BaseModel):
 @router.post("/change-password")
 def change_password(body: ChangePassword, request: Request, response: Response, user: User = Depends(user_required),
                     db: Session = Depends(get_db)):
-    # both bcrypt steps before the first query, so the write lock is held only for the UPDATE (see register);
-    # `user` was loaded by user_required in its own short session
-    if user.password_hash and not verify_password(body.current_password, user.password_hash):
-        raise HTTPException(403, "current password is wrong")
-    pw_hash = hash_password(body.new_password, request.app.state.settings.bcrypt_rounds)
     u = db.get(User, user.id)
-    u.password_hash = pw_hash
+    if u.password_hash and not verify_password(body.current_password, u.password_hash):
+        raise HTTPException(403, "current password is wrong")
+    u.password_hash = hash_password(body.new_password, request.app.state.settings.bcrypt_rounds)
     u.password_changed_at = now()  # every other device is signed out; this one gets a fresh session below
     audit(db, u.id, "user.password_change", f"user:{u.id}")
     csrf = start_session(response, u, request)

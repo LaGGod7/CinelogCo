@@ -148,15 +148,7 @@ def report(review_id: int, body: ReportIn, request: Request, db: Session = Depen
         return {"ignored": True, "reports": n_reports(db, review_id)}
     n = n_reports(db, r.id)
     hidden = False
-    if request.app.state.db.rules_in_db:
-        # FR-10 is enforced by the trigger trg_reports_auto_hide (db_rules.py), which also writes the audit row.
-        # Read the state the database left; this request only tells the author.
-        db.refresh(r, ["state"])
-        if r.state == "hidden":
-            notify(db, r.user_id, "moderation", "Your review was hidden after several reports; a moderator will look at it",
-                   f"/films/{r.film_id}")
-            hidden = True
-    elif n >= request.app.state.settings.report_threshold and r.state == "published":
+    if n >= request.app.state.settings.report_threshold and r.state == "published":
         try:
             review_transition(db, r, "hidden")
             audit(db, None, "review.auto_hide", f"review:{r.id}", f"{n} distinct reports")

@@ -114,7 +114,7 @@ Lists, likes, badges, streaks, club discussion threads and watch-along RSVPs are
   (`backend/app/routers/community.py`); the frontend `LikeBtn` already takes any kind.
 - **A new feed activity:** append the item in `feed()` (`backend/app/routers/social.py`) and add a case to `describe()` in
   `frontend/src/pages/Feed.jsx`.
-- New tables are created automatically on start. To change an existing table's columns, add a numbered step to `MIGRATIONS` in `backend/app/migrations.py` (see *Database upgrades* below).
+- New tables are created automatically on start. Changing an existing table's columns needs a migration (not set up).
 
 ## Run on your laptop (no Docker)
 
@@ -178,9 +178,7 @@ Environment variables are read from the process environment (`.env.example` list
 copy .env.example .env
 docker compose up --build        # http://localhost:8080
 ```
-Put trained model files in `backend/models/`. The whole test suite passes on PostgreSQL 16 as well as SQLite (Sprint 3; see *Tests*). The Docker setup itself was not started in the build environment (no Docker daemon there).
-
-HTTPS: `docker compose -f docker-compose.yml -f docker-compose.https.yml up --build` puts Caddy in front (Let's Encrypt for a real domain); on a laptop, `backend\start_https.bat` serves https://localhost:8443 with a self-signed certificate.
+Put trained model files in `backend/models/`. **PostgreSQL has not been tested in the build environment** (everything was tested on SQLite); expect to fix small things on first run.
 
 ## Accounts, notifications and upgrades
 
@@ -194,25 +192,12 @@ HTTPS: `docker compose -f docker-compose.yml -f docker-compose.https.yml up --bu
 ```powershell
 cd backend
 pip install -r requirements-dev.txt
-python -m pytest tests -q                       # 223 passed, 1 skipped (SQLite)
-$env:CINELOG_TEST_PG="postgresql+psycopg://cinelog:cinelog@localhost:5432/postgres"
-python -m pytest tests -q                       # the same suite on PostgreSQL (a fresh database per test)
+python -m pytest tests -q
 ```
-The tests cover speed guarantees, password reset, notifications, migrations, TMDB search fallback, the data structures, scheduler, security (rate limit, CSRF, forged tokens), RBAC, state machines, 100 concurrent votes with zero duplicates, WebSocket live results, the review/scan/blur/Reveal lifecycle, moderation, the database triggers (append-only audit log, 3 reports hide, 3 strikes mute, also under simultaneous writes), the stuck-review sweep, and the ML training/serving pipeline (on synthetic data).
-
-Tests against a running site (Sprint 3, results in `backend/logs/`, how-to in `docs/s9/`):
-
-| Script | Checks | Result |
-|---|---|---|
-| `python -m scripts.soak_test` | NFR-05: 1 hour of jobs, none lost | `logs/soak_test.txt` |
-| `locust -f scripts/locustfile.py ...` | NFR-03: 100 users for 10 minutes, p95 <= 300 ms | `logs/load_test*.csv` |
-| `python -m scripts.security_checks URL` | NFR-06 part 1 (ZAP is part 2, `docs/s9/SECURITY_SCAN.md`) | `logs/security_checks.txt` |
-| `python -m scripts.live_poll_timing URL` | FR-17: a vote reaches another browser within 2 s | `logs/live_poll_timing.txt` |
-| `python -m scripts.log_flow_check URL` | NFR-08: log a film in <= 3 clicks, phone and laptop | `logs/log_flow_check.txt` |
-| `python -m ml.time_layers` | S8 H5: time of each spoiler layer | `logs/time_layers.txt` |
+98 tests cover speed guarantees, password reset, notifications, migrations, TMDB search fallback, the data structures, scheduler, security (rate limit, CSRF, forged tokens), RBAC, state machines, 100 concurrent votes with zero duplicates, WebSocket live results, the review/scan/blur/Reveal lifecycle, moderation, and the ML training/serving pipeline (on synthetic data).
 
 ## Known limits
 
 - Hosting assumes one process (in-memory rate limits, WebSocket hub, job queue). Fine for a laptop; use a shared store and a real queue to scale out.
-- Email is logged unless `SMTP_*` is set (the reset flow was tested with the dev mailbox, not a real SMTP server). Setting up TMDB, Google sign-in and Gmail: `docs/s9/SETUP_KEYS.md`.
+- Email is logged unless `SMTP_*` is set (the reset flow was tested with the dev mailbox, not a real SMTP server).
 - Spoiler detection is a safety net, not a guarantee: paraphrased spoilers can slip through, and plain praise near a name can be over-blurred. The moderator queue and the report button exist for that reason.
